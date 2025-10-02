@@ -1,0 +1,406 @@
+@{
+    Layout = null;
+}
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>Train Dashboard</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 1rem;
+            background: #f7f7f7;
+        }
+
+        h1 {
+            text-align: center;
+            margin-bottom: 1rem;
+        }
+
+        .train-card {
+            border: 1px solid #ddd;
+            background: #fff;
+            padding: 1rem;
+            border-radius: 8px;
+            margin-bottom: .8rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+            transition: transform 0.2s;
+        }
+
+            .train-card:hover {
+                transform: translateY(-2px);
+            }
+
+        .delay-red {
+            color: #b00020;
+            font-weight: 700;
+        }
+
+        .indicator {
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 8px;
+        }
+
+            .indicator.has-incident {
+                background: #b00020;
+            }
+
+            .indicator.no-incident {
+                background: #8bc34a;
+            }
+
+        .controls {
+            margin-bottom: 1rem;
+            display: flex;
+            gap: 0.8rem;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+
+            .controls input, .controls select {
+                padding: 0.3rem 0.5rem;
+                border-radius: 4px;
+                border: 1px solid #ccc;
+            }
+
+            .controls button {
+                padding: 0.4rem 0.8rem;
+                border: none;
+                border-radius: 4px;
+                background: #1976d2;
+                color: #fff;
+                font-weight: 500;
+            }
+
+                .controls button:hover {
+                    background: #1565c0;
+                }
+
+        .modal {
+            position: fixed;
+            left: 0;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0,0,0,0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+        }
+
+        .modal-content {
+            background: #fff;
+            padding: 1.5rem;
+            border-radius: 10px;
+            width: 95%;
+            max-width: 500px;
+            max-height: 80%;
+            overflow-y: auto;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.2);
+        }
+
+            .modal-content h3 {
+                margin-top: 0;
+                margin-bottom: 1rem;
+            }
+
+            .modal-content input, .modal-content select, .modal-content textarea {
+                margin: 6px 0;
+                width: 100%;
+                padding: 0.4rem;
+                border-radius: 4px;
+                border: 1px solid #ccc;
+            }
+
+            .modal-content button {
+                margin-right: 0.5rem;
+                padding: 0.4rem 0.8rem;
+                border-radius: 4px;
+                border: none;
+                background: #1976d2;
+                color: #fff;
+            }
+
+                .modal-content button:hover {
+                    background: #1565c0;
+                }
+
+        .history-item {
+            border-top: 1px solid #eee;
+            padding: 8px 0;
+        }
+
+            .history-item:first-child {
+                border-top: none;
+            }
+    </style>
+</head>
+<body>
+    <div id="app">
+        <h1>Interactive Train Dashboard</h1>
+
+        <div class="controls">
+            <label>Filter name: <input v-model="filters.name" placeholder="Train name" /></label>
+            <label>Delay ≥ <input type="number" v-model.number="filters.minDelay" style="width:80px" /></label>
+            <label>
+                Sort:
+                <select v-model="sortBy">
+                    <option value="delay_desc">Delay (desc)</option>
+                    <option value="delay_asc">Delay (asc)</option>
+                    <option value="train_asc">Train # (asc)</option>
+                    <option value="train_desc">Train # (desc)</option>
+                </select>
+            </label>
+            <button @@click="toggleAuto">{{ autoPolling ? 'Pause' : 'Start' }} Live</button>
+        </div>
+
+        <div v-if="trains.length === 0">No trains yet.</div>
+
+        <div v-for="t in sortedFiltered" :key="t.key" class="train-card">
+            <div style="flex:1;">
+                <div>
+                    <span class="indicator"
+                          :class="hasIncidents(t) ? 'has-incident' : 'no-incident'"></span>
+                    <strong>{{ t.trainName }}</strong> — <em>#{{ t.trainNumber }}</em>
+                    <span v-if="t.incidentCount > 0" class="delay-red">
+                        ({{ incidentLabel(t) }})
+                    </span>
+
+                </div>
+                <div>Next stop: {{ t.nextStopName }} | ETA: {{ t.nextStopETA }}</div>
+            </div>
+
+            <div style="text-align:right; min-width:180px;">
+                <div :class="{'delay-red': t.delayMinutes > 10}">Delay: {{ t.delayMinutes }} min</div>
+                <div style="margin-top:.5rem;">
+                    <button @@click="openIncidents(t)">History</button>
+                    <button @@click="openReport(t)" :disabled="t.delayMinutes <= 0" title="Report incident for delayed trains">Report</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Report Modal -->
+        <div v-if="showReportModal" class="modal" @@click.self="closeModals">
+            <div class="modal-content">
+                <h3>Report incident for {{ selected?.trainName }} (#{{ selected?.trainNumber }})</h3>
+                <form @@submit.prevent="submitIncident">
+                    <label>Username: <input v-model="report.username" required /></label>
+                    <label>
+                        Reason:
+                        <select v-model="report.reason" required>
+                            <option disabled value="">Select</option>
+                            <option>Technical</option>
+                            <option>Track issue</option>
+                            <option>Weather</option>
+                            <option>Operational</option>
+                            <option>Other</option>
+                        </select>
+                    </label>
+                    <label>Comment: <textarea v-model="report.comment"></textarea></label>
+                    <div style="margin-top:.6rem;">
+                        <button type="submit">Save</button>
+                        <button type="button" @@click="closeModals">Cancel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- History Modal -->
+        <div v-if="showHistoryModal" class="modal" @@click.self="closeModals">
+            <div class="modal-content">
+                <h3>Incidents for {{ selected?.trainName }} (#{{ selected?.trainNumber }})</h3>
+                <div v-if="history.length === 0">No incidents recorded.</div>
+                <div v-for="h in history" :key="h.id" class="history-item">
+                    <div><strong>{{ h.username }}</strong> — <small>{{ new Date(h.createdAt).toLocaleString() }}</small></div>
+                    <div><em>{{ h.reason }}</em></div>
+                    <div>{{ h.comment }}</div>
+                </div>
+                <div style="margin-top:.6rem;">
+                    <button @@click="closeModals">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const { createApp } = Vue;
+
+        createApp({
+            data() {
+                return {
+                    trains: [],
+                    autoPolling: true,
+                    pollIntervalMs: 3500,
+                    pollTimer: null,
+                    filters: { name: '', minDelay: 0 },
+                    sortBy: 'delay_desc',
+                    selected: null,
+                    showReportModal: false,
+                    showHistoryModal: false,
+                    report: { username: '', reason: '', comment: '' },
+                    history: []
+                };
+            },
+            computed: {
+                sortedFiltered() {
+                    let arr = this.trains.slice();
+
+                    if (this.filters.name) {
+                        arr = arr.filter(t => t.trainName.toLowerCase().includes(this.filters.name.toLowerCase()));
+                    }
+                    if (this.filters.minDelay) {
+                        arr = arr.filter(t => (t.delayMinutes || 0) >= this.filters.minDelay);
+                    }
+
+                    switch (this.sortBy) {
+                        case 'delay_desc': arr.sort((a, b) => (b.delayMinutes || 0) - (a.delayMinutes || 0)); break;
+                        case 'delay_asc': arr.sort((a, b) => (a.delayMinutes || 0) - (b.delayMinutes || 0)); break;
+                        case 'train_asc': arr.sort((a, b) => (a.trainNumber || '').localeCompare(b.trainNumber || '')); break;
+                        case 'train_desc': arr.sort((a, b) => (b.trainNumber || '').localeCompare(a.trainNumber || '')); break;
+                    }
+                    return arr;
+                }
+            },
+            methods: {
+                startPolling() {
+                    if (this.pollTimer) clearInterval(this.pollTimer);
+                    this.pollTimer = setInterval(this.fetchNext, this.pollIntervalMs);
+                },
+                stopPolling() {
+                    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+                },
+                toggleAuto() {
+                    this.autoPolling = !this.autoPolling;
+                    if (this.autoPolling) this.startPolling(); else this.stopPolling();
+                },
+                async fetchNext() {
+                    try {
+                        const res = await axios.get('/api/simulate/next');
+                        const item = res.data;
+
+                        const trainName = item.name || '';
+                        const trainNumber = item.trainNumber || '';
+                        const delay = item.arrivingTime ?? 0;
+                        const nextStopName = item.nextStop?.title ?? '';
+                        const nextStopETA = item.nextStop?.eta ?? '';
+
+                        const key = `${trainNumber}-${trainName}`;
+
+                        const payload = {
+                            key,
+                            trainName,
+                            trainNumber,
+                            delayMinutes: Number(delay),
+                            nextStopName,
+                            nextStopETA,
+                            lastUpdate: new Date().toISOString(),
+                            incidentCount: this.trains.find(t => t.key === key)?.incidentCount || 0 // preserve existing
+                        };
+
+                        const idx = this.trains.findIndex(t => t.key === key);
+                        if (idx >= 0) this.trains.splice(idx, 1, payload);
+                        else this.trains.unshift(payload);
+                        if (this.trains.length > 200) this.trains.pop();
+
+                        // fetch incidents count after updating trains
+                        this.fetchIncidentCounts();
+                    } catch (err) {
+                        console.error("Fetch error:", err);
+                        this.stopPolling();
+                        setTimeout(() => { if (this.autoPolling) this.startPolling(); }, 5000);
+                    }
+                },
+                openReport(train) {
+                    this.selected = train;
+                    this.report = { username: '', reason: '', comment: '' };
+                    this.showReportModal = true;
+                },
+                async fetchIncidentCounts() {
+                    try {
+                        const res = await axios.get('/api/incidents/counts');
+                        const counts = res.data || {};
+                        // expected format: { "1234": 2, "5678": 5 }
+
+                        this.trains = this.trains.map(t => ({
+                            ...t,
+                            incidentCount: counts[t.trainNumber] || 0
+                        }));
+                    } catch (err) {
+                        console.warn("Failed to fetch incident counts", err);
+                    }
+                },
+                async submitIncident() {
+                    const payload = {
+                        trainNumber: this.selected.trainNumber,
+                        trainName: this.selected.trainName,
+                        username: this.report.username,
+                        reason: this.report.reason,
+                        comment: this.report.comment,
+                        delayMinutes: this.selected.delayMinutes
+                    };
+                    try {
+                        await axios.post('/api/incidents', payload);
+                        alert('Incident saved');
+                        this.showReportModal = false;
+
+                        // increase incident count for train
+                        const idx = this.trains.findIndex(t => t.key === this.selected.key);
+                        if (idx >= 0) {
+                            this.trains[idx].incidentCount++;
+                        }
+                    } catch (err) {
+                        alert('Error saving incident');
+                    }
+                },
+                async openIncidents(train) {
+                    this.selected = train;
+                    try {
+                        const res = await axios.get(`/api/incidents/byTrain/${encodeURIComponent(train.trainNumber)}`);
+                        this.history = res.data || [];
+
+                        // update incident count in train list
+                        const idx = this.trains.findIndex(t => t.key === train.key);
+                        if (idx >= 0) {
+                            this.trains[idx].incidentCount = this.history.length;
+                        }
+                    } catch (err) {
+                        this.history = [];
+                    }
+                    this.showHistoryModal = true;
+                },
+                hasIncidents(train) {
+                    return (train.incidentCount || 0) > 0;
+                },
+                closeModals() {
+                    this.showReportModal = false;
+                    this.showHistoryModal = false;
+                    this.history = [];
+                },
+                incidentLabel(train) {
+                    if (!train.incidentCount || train.incidentCount <= 0) return '';
+                    return `${train.incidentCount} ${train.incidentCount === 1 ? 'incident' : 'incidents'}`;
+                }
+            },
+            mounted() {
+                this.fetchNext();
+                this.fetchIncidentCounts();
+                if (this.autoPolling) this.startPolling();
+            },
+            beforeUnmount() {
+                this.stopPolling();
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
